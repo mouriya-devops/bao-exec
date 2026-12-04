@@ -12,20 +12,39 @@ import (
 )
 
 func TestParseRunArgs(t *testing.T) {
-	paths, command, err := parseRunArgs([]string{"--path", "kv/a/b/runtime", "--path=kv/a/b/ci", "--", "sh", "-c", "true"})
+	paths, tokenEnvs, command, err := parseRunArgs([]string{"--path", "kv/a/b/runtime", "--path=kv/a/b/ci", "--token-env", "VAULT_TOKEN", "--", "sh", "-c", "true"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(paths) != 2 || paths[0] != "kv/a/b/runtime" || paths[1] != "kv/a/b/ci" {
 		t.Fatalf("paths = %v", paths)
 	}
+	if len(tokenEnvs) != 1 || tokenEnvs[0] != "VAULT_TOKEN" {
+		t.Fatalf("tokenEnvs = %v", tokenEnvs)
+	}
 	if strings.Join(command, " ") != "sh -c true" {
 		t.Fatalf("command = %v", command)
 	}
 }
 
+func TestParseRunArgsAllowsTokenEnvOnly(t *testing.T) {
+	paths, tokenEnvs, command, err := parseRunArgs([]string{"--token-env=BAO_TOKEN", "--", "bao", "token", "lookup"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(paths) != 0 {
+		t.Fatalf("paths = %v", paths)
+	}
+	if len(tokenEnvs) != 1 || tokenEnvs[0] != "BAO_TOKEN" {
+		t.Fatalf("tokenEnvs = %v", tokenEnvs)
+	}
+	if strings.Join(command, " ") != "bao token lookup" {
+		t.Fatalf("command = %v", command)
+	}
+}
+
 func TestParseRunArgsRejectsMissingCommand(t *testing.T) {
-	_, _, err := parseRunArgs([]string{"--path", "kv/a/b/runtime", "--"})
+	_, _, _, err := parseRunArgs([]string{"--path", "kv/a/b/runtime", "--"})
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -293,5 +312,133 @@ func TestErrorsNeverContainValues(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprint(err), "secret-value") {
 		t.Fatalf("error leaked a value: %v", err)
+	}
+}
+
+func TestKeycloakLogin(t *testing.T) {
+	kc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("parse form: %v", err)
+		}
+		if r.Form.Get("grant_type") != "client_credentials" ||
+			r.Form.Get("client_id") != "openbao-workstation-macmini" ||
+			r.Form.Get("client_secret") != "kc-secret-value" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_client","detail":"kc-secret-value"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"kc-jwt-token"}`))
+	}))
+	defer kc.Close()
+
+	var sawMount string
+	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawMount = r.URL.Path
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["role"] != "workstation-macmini" || body["jwt"] != "kc-jwt-token" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"auth":{"client_token":"bao-kc-token"}}`))
+	}))
+	defer bao.Close()
+
+	dir := t.TempDir()
+	clientIDFile := filepath.Join(dir, "client_id")
+	clientSecretFile := filepath.Join(dir, "client_secret")
+	_ = os.WriteFile(clientIDFile, []byte("openbao-workstation-macmini\n"), 0o600)
+	_ = os.WriteFile(clientSecretFile, []byte("kc-secret-value\n"), 0o600)
+
+	t.Setenv("BAO_ADDR", bao.URL)
+	t.Setenv("BAO_EXEC_AUTH", "keycloak")
+	t.Setenv("BAO_KC_TOKEN_URL", kc.URL)
+	t.Setenv("BAO_KC_CLIENT_ID", "")
+	t.Setenv("BAO_KC_CLIENT_ID_FILE", clientIDFile)
+	t.Setenv("BAO_KC_CLIENT_SECRET_FILE", clientSecretFile)
+	t.Setenv("BAO_EXEC_ROLE", "workstation-macmini")
+	t.Setenv("BAO_EXEC_AUTH_MOUNT", "")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	token, err := authenticate(cfg, newClient(cfg.addresses))
+	if err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+	if token != "bao-kc-token" {
+		t.Fatalf("token = %q", token)
+	}
+	if sawMount != "/v1/auth/jwt-keycloak/login" {
+		t.Fatalf("mount path = %q", sawMount)
+	}
+
+	_ = os.WriteFile(clientSecretFile, []byte("wrong-secret\n"), 0o600)
+	cfg, _ = loadConfig()
+	_, err = authenticate(cfg, newClient(cfg.addresses))
+	if err == nil || !strings.Contains(err.Error(), "auth:") {
+		t.Fatalf("error = %v", err)
+	}
+	if strings.Contains(err.Error(), "wrong-secret") || strings.Contains(err.Error(), "kc-secret-value") {
+		t.Fatalf("error leaked secret: %v", err)
+	}
+}
+
+func TestKeycloakLoginInlineClientIDAndLoginSubcommand(t *testing.T) {
+	kc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("client_id") != "openbao-operator-admin" || r.Form.Get("client_secret") != "admin-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"admin-jwt"}`))
+	}))
+	defer kc.Close()
+
+	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/auth/custom-jwt/login" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"auth":{"client_token":"written-admin-token"}}`))
+	}))
+	defer bao.Close()
+
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "client_secret")
+	outFile := filepath.Join(dir, "token")
+	_ = os.WriteFile(secretFile, []byte("admin-secret\n"), 0o600)
+
+	t.Setenv("BAO_ADDR", bao.URL)
+	t.Setenv("BAO_EXEC_AUTH", "keycloak")
+	t.Setenv("BAO_KC_TOKEN_URL", kc.URL)
+	t.Setenv("BAO_KC_CLIENT_ID", "openbao-operator-admin")
+	t.Setenv("BAO_KC_CLIENT_ID_FILE", "")
+	t.Setenv("BAO_KC_CLIENT_SECRET_FILE", secretFile)
+	t.Setenv("BAO_EXEC_ROLE", "operator-admin")
+	t.Setenv("BAO_EXEC_AUTH_MOUNT", "custom-jwt")
+
+	code, err := run([]string{"login", "--output", outFile})
+	if err != nil || code != 0 {
+		t.Fatalf("login failed: code=%d err=%v", code, err)
+	}
+	got, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if string(got) != "written-admin-token" {
+		t.Fatalf("token file = %q", string(got))
+	}
+	info, err := os.Stat(outFile)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("perm = %o", info.Mode().Perm())
 	}
 }
