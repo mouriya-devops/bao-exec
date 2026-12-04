@@ -9,14 +9,21 @@ variables. Values never reach argv, stdout, stderr or a log.
 ## Usage
 
 ```sh
-bao-exec run --path <kv path> [--path <kv path>...] -- <command> [args...]
+bao-exec run [--path <kv path>...] [--token-env <env var>...] -- <command> [args...]
+bao-exec login [--output <path>]
 ```
 
 Each `--path` is a KV v2 secret path whose first segment is the mount, for
 example `kv/mouriya-s-lab/homelab-apps/runtime`. Every field of the current
 version of every path becomes an environment variable with the same name,
-overriding a variable of that name already present in the environment. The
-command's exit code is `bao-exec`'s exit code.
+overriding a variable of that name already present in the environment. Each
+`--token-env` injects the freshly authenticated OpenBao client token into the
+named environment variable (for example `VAULT_TOKEN` or `BAO_TOKEN`). At least
+one `--path` or `--token-env` is required. The command's exit code is
+`bao-exec`'s exit code.
+
+`bao-exec login` authenticates and writes the resulting OpenBao token with
+`0600` permissions to `--output`, else `BAO_TOKEN_PATH`, else `~/.vault-token`.
 
 ## Authentication
 
@@ -25,8 +32,9 @@ command's exit code is `bao-exec`'s exit code.
 | `BAO_EXEC_AUTH` | Credentials | Login |
 |---|---|---|
 | `token` (default) | `BAO_TOKEN`, else the file at `BAO_TOKEN_PATH`, else `~/.vault-token` | none; the token is used directly |
-| `approle` | `BAO_ROLE_ID_FILE` and `BAO_SECRET_ID_FILE` | `auth/approle/login` |
+| `keycloak` | `BAO_KC_TOKEN_URL`, `BAO_KC_CLIENT_ID` (or `BAO_KC_CLIENT_ID_FILE`), `BAO_KC_CLIENT_SECRET_FILE`, `BAO_EXEC_ROLE`, optional `BAO_EXEC_AUTH_MOUNT` (default `jwt-keycloak`) | requests a short-lived `client_credentials` access token from Keycloak, then `auth/<mount>/login` |
 | `github-actions` | `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN` (set by GitHub Actions), `BAO_EXEC_ROLE` | requests a JWT with audience `openbao`, then `auth/jwt-github/login` |
+| `approle` | `BAO_ROLE_ID_FILE` and `BAO_SECRET_ID_FILE` | `auth/approle/login` |
 
 `BAO_ADDR` is a comma-separated address list. Addresses are tried in order; a
 connection failure, a 5xx response or a sealed node moves on to the next one,

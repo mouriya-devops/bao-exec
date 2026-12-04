@@ -12,7 +12,10 @@ const (
 	authToken         authMethod = "token"
 	authApprole       authMethod = "approle"
 	authGitHubActions authMethod = "github-actions"
+	authKeycloak      authMethod = "keycloak"
 )
+
+const defaultKeycloakAuthMount = "jwt-keycloak"
 
 type config struct {
 	addresses []string
@@ -26,6 +29,13 @@ type config struct {
 	actionsTokenURL   string
 	actionsRequestTok string
 	actionsRole       string
+
+	kcTokenURL         string
+	kcClientID         string
+	kcClientIDFile     string
+	kcClientSecretFile string
+	kcRole             string
+	kcAuthMount        string
 }
 
 // loadConfig reads the environment described by decision §8. Missing
@@ -56,8 +66,10 @@ func loadConfig() (config, error) {
 		cfg.auth = authApprole
 	case "github-actions":
 		cfg.auth = authGitHubActions
+	case "keycloak":
+		cfg.auth = authKeycloak
 	default:
-		return cfg, fail(catConfig, "BAO_EXEC_AUTH must be token, approle or github-actions")
+		return cfg, fail(catConfig, "BAO_EXEC_AUTH must be token, approle, github-actions or keycloak")
 	}
 
 	switch cfg.auth {
@@ -100,6 +112,28 @@ func loadConfig() (config, error) {
 		}
 		if cfg.actionsRole == "" {
 			return cfg, fail(catConfig, "github-actions auth needs BAO_EXEC_ROLE")
+		}
+	case authKeycloak:
+		cfg.kcTokenURL = strings.TrimSpace(os.Getenv("BAO_KC_TOKEN_URL"))
+		cfg.kcClientID = strings.TrimSpace(os.Getenv("BAO_KC_CLIENT_ID"))
+		cfg.kcClientIDFile = strings.TrimSpace(os.Getenv("BAO_KC_CLIENT_ID_FILE"))
+		cfg.kcClientSecretFile = strings.TrimSpace(os.Getenv("BAO_KC_CLIENT_SECRET_FILE"))
+		cfg.kcRole = strings.TrimSpace(os.Getenv("BAO_EXEC_ROLE"))
+		cfg.kcAuthMount = strings.Trim(strings.TrimSpace(os.Getenv("BAO_EXEC_AUTH_MOUNT")), "/")
+		if cfg.kcAuthMount == "" {
+			cfg.kcAuthMount = defaultKeycloakAuthMount
+		}
+		if cfg.kcTokenURL == "" {
+			return cfg, fail(catConfig, "keycloak auth needs BAO_KC_TOKEN_URL")
+		}
+		if cfg.kcClientID == "" && cfg.kcClientIDFile == "" {
+			return cfg, fail(catConfig, "keycloak auth needs BAO_KC_CLIENT_ID or BAO_KC_CLIENT_ID_FILE")
+		}
+		if cfg.kcClientSecretFile == "" {
+			return cfg, fail(catConfig, "keycloak auth needs BAO_KC_CLIENT_SECRET_FILE")
+		}
+		if cfg.kcRole == "" {
+			return cfg, fail(catConfig, "keycloak auth needs BAO_EXEC_ROLE")
 		}
 	}
 	return cfg, nil
