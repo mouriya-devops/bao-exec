@@ -1,3 +1,3 @@
 module github.com/mouriya-devops/bao-exec
 
-go 1.22
+go 1.27
