@@ -13,8 +13,14 @@ import (
 	"strings"
 )
 
-const usage = `usage: bao-exec run [--path <kv path>...] [--token-env <env var>...] -- <command> [args...]
-       bao-exec login [--output <path>]`
+const (
+	runSynopsis       = "bao-exec run [--path <kv path>...] [--token-env <env var>...] -- <command> [args...]"
+	loginSynopsis     = "bao-exec login [--output <path>]"
+	swarmSyncSynopsis = "bao-exec swarm-sync --stack <stack> --path <kv path>... [--keys K1,K2] [--env-file <file>] [--prune=true|false] -- <command> [args...]"
+	sec2envSynopsis   = "bao-exec sec2env [--dir <dir>] [--trim-newline=true|false] [--map <file>=<ENV>,...] -- <command> [args...]"
+)
+
+const usage = "usage: " + runSynopsis + "\n       " + loginSynopsis + "\n       " + swarmSyncSynopsis + "\n       " + sec2envSynopsis
 
 // errorCategory is the class of failure; it decides the message prefix and
 // nothing else. Keeping it explicit prevents a generic error string from
@@ -28,6 +34,7 @@ const (
 	catField    errorCategory = "field"
 	catAddress  errorCategory = "addresses"
 	catExec     errorCategory = "exec"
+	catDocker   errorCategory = "docker"
 	catUsage    errorCategory = "usage"
 	catInternal errorCategory = "internal"
 )
@@ -52,6 +59,8 @@ func main() {
 		} else {
 			fmt.Fprintf(os.Stderr, "bao-exec: internal: %v\n", err)
 		}
+	}
+	if err != nil || code != 0 {
 		os.Exit(code)
 	}
 }
@@ -66,10 +75,15 @@ func run(args []string) (int, error) {
 		fmt.Fprintln(os.Stderr, usage)
 		return 0, nil
 	}
-	if args[0] == "login" {
+	switch args[0] {
+	case "login":
 		return runLogin(args[1:])
-	}
-	if args[0] != "run" {
+	case "swarm-sync":
+		return runSwarmSync(args[1:])
+	case "sec2env":
+		return runSec2env(args[1:])
+	case "run":
+	default:
 		return 1, fail(catUsage, "unknown command %q; %s", args[0], usage)
 	}
 
