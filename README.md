@@ -22,7 +22,7 @@ bao-exec sec2env [--dir <dir>] [--trim-newline=true|false] [--map <file>=<ENV>,.
 (or `-h`) print the usage and exit `0`.
 
 Each `--path` is a KV v2 secret path whose first segment is the mount, for
-example `kv/mouriya-s-lab/homelab-apps/runtime`. Every field of the current
+example `kv/mouriya-devops/komodo-apps/runtime`. Every field of the current
 version of every path becomes an environment variable with the same name,
 overriding a variable of that name already present in the environment. Each
 `--token-env` injects the freshly authenticated OpenBao client token into the
